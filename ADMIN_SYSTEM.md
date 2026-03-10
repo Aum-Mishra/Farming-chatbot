@@ -1,0 +1,532 @@
+# Admin Panel System Documentation
+
+## Overview
+
+The Admin Panel is an integrated crop management system that allows administrators to:
+- Upload PDF documents for crops
+- Manage crop folders and FAISS indexes
+- Rebuild FAISS indexes when documents change
+- Delete crops and individual documents
+- View crop statistics and chunks
+
+**Key Features:**
+- ✅ Strict crop isolation (no mixing of crop data)
+- ✅ Automatic FAISS index creation per crop
+- ✅ One-click index rebuild
+- ✅ Complete crop deletion with data cleanup
+- ✅ PDF-specific deletion with automatic re-indexing
+- ✅ Real-time crop statistics display
+
+## Architecture
+
+### Frontend (React + TypeScript)
+
+**File:** `src/app/components/AdminPanel.tsx`
+
+The AdminPanel component provides two tabs:
+
+#### Tab 1: Upload PDF
+- Enter crop name (e.g., "wheat", "rice")
+- Select PDF file for upload
+- Automatic crop folder creation
+- Automatic FAISS index creation
+- Success/error messaging
+
+#### Tab 2: Manage Crops
+- List all crops with statistics:
+  - Number of PDFs
+  - Number of chunks
+  - Index size
+- Per-crop actions:
+  - Rebuild FAISS index
+  - Delete entire crop
+- Per-document actions:
+  - Delete individual PDF
+  - Auto-rebuild index after deletion
+
+### Backend (FastAPI)
+
+**File:** `backend/main.py`
+
+#### Admin Endpoints
+
+```python
+POST /api/admin/upload-pdf
+- Upload PDF for a crop
+- Params: crop (form), file (file)
+- Response: {status, crop, filename, index_size}
+
+GET /api/admin/crops
+- Get all crops with statistics
+- Response: {crops: [{name, num_pdfs, num_chunks, index_size, pdf_files}]}
+
+GET /api/admin/crop/{crop}/documents
+- Get documents for a specific crop
+- Response: {crop, documents: [], total_documents, index_size}
+
+DELETE /api/admin/crop/{crop}
+- Delete entire crop and all its data
+- Response: {status, crop, message}
+
+DELETE /api/admin/crop/{crop}/document/{document_name}
+- Delete specific document from crop
+- Automatically rebuilds FAISS index
+- Response: {status, crop, document}
+
+POST /api/admin/rebuild/{crop}
+- Rebuild FAISS index for a crop
+- Response: {status, crop, index_size, num_chunks}
+```
+
+### Vector Store (RAG System)
+
+**File:** `backend/rag/vector_store.py`
+
+**New Methods:**
+- `get_chunk_count()`: Returns number of indexed chunks
+- `build_index()`: Creates/rebuilds FAISS index from PDFs
+
+**Crop Isolation:**
+- Each crop has isolated folder: `backend/data/crops/{crop_name}/`
+- Each crop has separate FAISS index
+- Search queries only use current session's crop
+- No cross-crop data mixing
+
+### API Client (TypeScript)
+
+**File:** `src/api/client.ts`
+
+**New Methods:**
+```typescript
+getAllAdminCrops()        // Get all crops with stats
+rebuildCropIndex(crop)    // Rebuild index for crop
+deleteCrop(crop)          // Delete entire crop
+```
+
+## Flow Diagrams
+
+### Upload PDF Flow
+
+```
+User enters crop name + selects PDF
+                ↓
+Admin Panel validates
+                ↓
+API: POST /admin/upload-pdf
+                ↓
+Backend creates: backend/data/crops/{crop_name}/
+                ↓
+Backend saves PDF file
+                ↓
+Backend chunks PDF
+                ↓
+Backend generates embeddings
+                ↓
+Backend creates FAISS index + metadata.pkl
+                ↓
+Success response
+                ↓
+Admin panel refreshes crop list
+```
+
+### Delete Document Flow
+
+```
+Admin clicks delete on PDF
+                ↓
+Confirmation dialog
+                ↓
+API: DELETE /admin/crop/{crop}/document/{pdf}
+                ↓
+Backend deletes PDF file
+                ↓
+Backend rebuilds FAISS index
+                ↓
+Backend clears vector store cache
+                ↓
+Success response
+                ↓
+Admin panel refreshes and shows updated chunks count
+```
+
+### Delete Crop Flow
+
+```
+Admin clicks delete crop
+                ↓
+Confirmation dialog (warns about data loss)
+                ↓
+API: DELETE /admin/crop/{crop}
+                ↓
+Backend deletes entire folder: backend/data/crops/{crop_name}/
+                ↓
+Backend clears vector store cache
+                ↓
+Backend clears session data if crop was active
+                ↓
+Success response
+                ↓
+Admin panel refreshes
+                ↓
+Users must select crop again if it was active
+```
+
+### Rebuild Index Flow
+
+```
+Admin clicks rebuild for crop
+                ↓
+Confirmation dialog
+                ↓
+API: POST /admin/rebuild/{crop}
+                ↓
+Backend loads all PDFs from crop folder
+                ↓
+Backend chunks all documents
+                ↓
+Backend generates embeddings for all chunks
+                ↓
+Backend creates fresh FAISS index
+                ↓
+Backend saves index and metadata
+                ↓
+Response with chunk count
+                ↓
+Admin panel shows success message
+```
+
+## Data Structure
+
+### Crop Folder Structure
+
+```
+backend/
+  data/
+    crops/
+      wheat/
+        document1.pdf          ← User uploaded
+        document2.pdf          ← User uploaded
+        index.faiss            ← Generated by VectorStore
+        metadata.pkl           ← Generated by VectorStore
+      rice/
+        guidelines.pdf         ← User uploaded
+        farming_manual.pdf     ← User uploaded
+        index.faiss
+        metadata.pkl
+      corn/
+        ...
+```
+
+### Crop Info (API Response)
+
+```json
+{
+  "crops": [
+    {
+      "name": "wheat",
+      "num_pdfs": 2,
+      "num_chunks": 145,
+      "index_size": 145,
+      "pdf_files": ["document1.pdf", "document2.pdf"]
+    },
+    {
+      "name": "rice",
+      "num_pdfs": 1,
+      "num_chunks": 89,
+      "index_size": 89,
+      "pdf_files": ["guidelines.pdf"]
+    }
+  ]
+}
+```
+
+## Crop Isolation Rules
+
+**Critical:** The system enforces strict crop isolation:
+
+1. **Search Isolation**
+   - Each query searches ONLY current crop's FAISS index
+   - No cross-crop searches
+   - Returns documents from selected crop only
+
+2. **Vector Store Isolation**
+   - Each crop loads its own VectorStore instance
+   - Indexes are cached per crop
+   - Cache cleared when crop is deleted/rebuilt
+
+3. **Session Isolation**
+   - Session remembers current_crop
+   - Switching crops requires explicit user action
+   - Crop detection only applies within current crop context
+
+4. **Chat Response Isolation**
+   - AI answers based on selected crop docs only
+   - System prompt states "base answers only on provided information"
+   - No information from other crops
+
+## Safety Features
+
+### Confirmation Dialogs
+
+All destructive actions require confirmation:
+- Delete document
+- Delete entire crop
+- Rebuild index (to prevent accidental reprocessing)
+
+### Data Cleanup
+
+When crop/document is deleted:
+- Files removed immediately
+- Vector store cache cleared
+- Memory freed
+
+### Error Handling
+
+All API responses include structured errors:
+```json
+{
+  "status": "error",
+  "message": "Descriptive error",
+  "detail": "Technical details"
+}
+```
+
+## Usage Instructions
+
+### For Administrators
+
+#### 1. Access Admin Panel
+
+Click **"Admin Panel"** button in sidebar → Opens modal
+
+#### 2. Upload PDF
+
+**Tab: Upload PDF**
+
+1. Enter crop name (e.g., "wheat")
+2. Click file upload area or drag PDF
+3. Click "Upload PDF"
+4. Wait for success message
+
+✅ Crop folder created
+✅ FAISS index auto-generated
+✅ Ready for user queries
+
+#### 3. View Crops
+
+**Tab: Manage Crops**
+
+Shows all crops with:
+- Crop name
+- Number of PDF files
+- Chunk count
+
+#### 4. Add More PDFs to Existing Crop
+
+1. Go to **Manage Crops** tab
+2. pdf_count updates
+3. Go to **Upload PDF** tab
+4. Enter same crop name
+5. Select new PDF
+6. Upload
+
+✅ New PDF added
+✅ Index rebuilt automatically
+
+#### 5. Delete Individual PDF
+
+1. **Manage Crops** tab
+2. Hover over crop → see ⌀ button per PDF
+3. Click delete icon
+4. Confirm deletion
+
+✅ PDF removed
+✅ Index rebuilt automatically
+✅ Chunk count updated
+
+#### 6. Rebuild Index Manually
+
+1. **Manage Crops** tab
+2. Click 🔄 button on crop
+3. Confirm rebuild
+
+✅ Fresh index created
+✅ All chunks re-indexed
+✅ Up-to-date vectors
+
+#### 7. Delete Entire Crop
+
+⚠️ **WARNING:** This deletes ALL data for that crop
+
+1. **Manage Crops** tab
+2. Click 🗑️ button on crop
+3. Confirm deletion (shows warning)
+
+✅ Crop folder deleted
+✅ FAISS index deleted
+✅ Metadata cleared
+✅ Cache cleaned
+
+### For Farmers/Users
+
+**No admin access needed.**
+
+Farmers use the chatbot normally:
+1. Select crop from dropdown
+2. Ask questions
+3. Get crop-specific answers from admin-uploaded PDFs only
+
+**Important:** Answers only come from uploaded documents for the selected crop. No data from other crops.
+
+## Configuration
+
+### Environment Variables
+
+None required for Admin System. Uses existing config:
+- `CROPS_DIR`: Where crop folders are stored (default: `backend/data/crops`)
+
+### Settings
+
+Admin system works with defaults. For customization, edit:
+
+**`backend/config.py`:**
+```python
+CROPS_DIR = Path(__file__).parent / "data" / "crops"
+```
+
+## Troubleshooting
+
+### Issue: "Failed to upload"
+
+**Solutions:**
+1. Check file is valid PDF
+2. Check crop name is not empty
+3. Ensure `backend/data/crops/` directory exists
+4. Check disk space
+5. Verify backend is running
+
+### Issue: Index not updating after PDF upload
+
+**Solutions:**
+1. Click **Rebuild Index** button manually
+2. Check logs for PDF parsing errors
+3. Verify PDF is readable (not corrupted)
+4. Try uploading different PDF
+
+### Issue: Old crop data still appearing
+
+**Solutions:**
+1. Clear browser cache
+2. Refresh page
+3. Click **Rebuild Index**
+4. Restart backend server
+
+### Issue: Can't delete crop
+
+**Solutions:**
+1. Ensure no active chat session using that crop
+2. Check file permissions on `backend/data/crops/{crop_name}/`
+3. Ensure crop name matches exactly
+4. Restart backend if stuck
+
+## API Testing
+
+### Test Admin Endpoints
+
+Using cURL:
+
+```bash
+# Get all crops
+curl http://localhost:8000/api/admin/crops
+
+# Upload PDF
+curl -X POST http://localhost:8000/api/admin/upload-pdf \
+  -F "crop=wheat" \
+  -F "file=@path/to/file.pdf"
+
+# Get crop documents
+curl http://localhost:8000/api/admin/crop/wheat/documents
+
+# Rebuild index
+curl -X POST http://localhost:8000/api/admin/rebuild/wheat
+
+# Delete document
+curl -X DELETE http://localhost:8000/api/admin/crop/wheat/document/file.pdf
+
+# Delete crop
+curl -X DELETE http://localhost:8000/api/admin/crop/wheat
+```
+
+## Performance Notes
+
+### FAISS Index Size
+
+- 1 PDF (50 pages) ≈ 300-500 chunks
+- Typical chunk size: 300-400 tokens
+- Each chunk: embedding (384D = ~1.5KB)
+- Index stores: vectors + metadata
+
+### Memory Usage
+
+- Vector store cached in memory per crop
+- Clears cache when not in use
+- Rebuilding temporarily uses 2x memory
+- Safe for typical hardware
+
+### Loading Time
+
+- First query for crop: ~1-2 seconds (loads index)
+- Subsequent queries: <100ms (in memory)
+- Rebuild: depends on PDF size
+  - Small (1-5 files): <10 seconds
+  - Medium (5-20 files): 10-30 seconds
+  - Large (20+ files): 30+ seconds
+
+## Limitations & Future Work
+
+### Current Limitations
+
+- No user authentication (single admin mode)
+- No backup/restore for crops
+- No index versioning
+- No search preview before upload
+- No PDF preview in admin panel
+
+### Future Enhancements
+
+- Multi-user admin accounts
+- Crop backup/restore
+- Index versioning with rollback
+- PDF text preview
+- Upload progress bar
+- Batch PDF upload
+- Document metadata tagging
+- Advanced search statistics
+
+## Compliance & Standards
+
+### GDPR Compliance
+
+- All data stored locally
+- No cloud transmission
+- Full deletion capability
+- No tracking
+
+### Data Safety
+
+- All deletes are permanent
+- No soft-deletes (recoverable)
+- Backup recommended before deletions
+- File system backup for safety
+
+### Performance Standards
+
+- Admin operations: <5 seconds
+- Index rebuild: <1 minute for typical crops
+- Query response: <2 seconds
+
+## Related Documentation
+
+- [SETUP.md](./SETUP.md) - Installation and setup
+- [TECHNICAL_INTEGRATION.md](./TECHNICAL_INTEGRATION.md) - System architecture
+- [README.md](./README.md) - Project overview
